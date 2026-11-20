@@ -4,27 +4,23 @@
             [clojure.java.io :as io]
             [clojure.spec.alpha :as s]
             [clojure.string :as str])
-  (:import (java.io PushbackReader)))
+  (:import (java.io File PushbackReader)
+           (java.net URI)
+           (java.nio.file Paths)))
 
-;; ── 基础类型 ──────────────────────────────────
+;; ── 基础类型（不变） ──────────────────────────────────
 (s/def ::selector (s/or :str string? :kw keyword?))
 
-;; 值可以是字符串、数字、关键字（变量或字面量），
-;; 或由这些值组成的 vector（用于多值属性）。
 (s/def ::style-value
   (s/or :str string?
         :num number?
-        :kw  keyword?                                   ; 变量引用 / 字面量
+        :kw  keyword?
         :vec (s/coll-of ::style-value :kind vector?)))
 
-;; e.g. "classpath://other.style.edn" / "file:///tmp/base.edn" / "base.edn"
 (s/def ::import string?)
 (s/def ::styles (s/map-of keyword? ::style-value))
 (s/def ::bindings (s/map-of keyword? any?))
 
-;; ── 规则 ──────────────────────────────────
-;; 用 vector? 收窄类型，避免 ::rules 与 ::import 在 s/or 中产生歧义
-;; （原先依赖 "字符串不是 string? 元素" 的偶然性质）。
 (s/def ::rules
   (s/and vector?
          (s/cat :selector ::selector
@@ -36,85 +32,154 @@
         :rules    ::rules
         :import   ::import))
 
-;; ── 样式表 ──────────────────────────────────
 (s/def ::stylesheet (s/coll-of ::stylesheet-item :kind vector?))
 
-;; ── 资源加载 ──────────────────────────────────
+;; ── 资源位置（统一使用 java.net.URI） ─────────────────────
+(defn- canonical-uri
+  "把 URI 归一化为可比较、可去重的形式：
 
-(def ^:private classpath-prefix "classpath://")
-(def ^:private file-prefix "file://")
+   - scheme 小写
+   - opaque URI（如 classpath:foo）转层级 URI
+   - path 强制带前导 /，并消除 . 和 .. 段
+   - 丢弃 authority / query / fragment
+     （file://localhost/x 与 file:///x 归一）"
+  [^URI uri]
+  (let [scheme (some-> (.getScheme uri) str/lower-case)
+        raw    (if (.isOpaque uri)
+                 (.getSchemeSpecificPart uri)
+                 (or (.getPath (.normalize uri)) ""))
+        path   (str "/" (str/replace raw #"^/+" ""))]
+    (URI. scheme nil path nil nil)))
 
-(defn- resolve-resource
-  "将路径解析为 io/resource 或 java.io.File。"
-  [path]
+(defn ->uri
+  "把顶层路径字符串解析为规范 java.net.URI。
+
+   - \"classpath://a/b.edn\"、\"classpath:/a/b.edn\"、\"classpath:a/b.edn\"
+     都归一为 classpath:/a/b.edn
+   - \"file:///a/b.edn\" 保留 file scheme，path 归一
+   - 其他按文件系统路径（相对 CWD）转为绝对 file URI"
+  [^String s]
+  (canonical-uri
+    (cond
+      (str/starts-with? s "classpath:")
+      (let [rest-str (subs s (count "classpath:"))
+            p        (str/replace rest-str #"^/+" "")]
+        (URI. "classpath" nil (str "/" p) nil nil))
+
+      (str/starts-with? s "file:")
+      (URI/create s)
+
+      :else
+      (.toUri (Paths/get s (make-array String 0))))))
+
+(defn- resolve-uri
+  "在 base 下解析 import 引用 ref（字符串）。
+
+   - ref 带 classpath:/file: scheme → 视为绝对引用，->uri 归一
+   - 否则视为相对 base 的路径，用 URI.resolve 解析后归一"
+  [^URI base ^String ref]
   (cond
-    (str/starts-with? path classpath-prefix)
-    (io/resource (subs path (count classpath-prefix)))
+    (or (str/starts-with? ref "classpath:")
+        (str/starts-with? ref "file:"))
+    (->uri ref)
 
-    (str/starts-with? path file-prefix)
-    (io/file (subs path (count file-prefix)))
+    (nil? base)
+    (throw (ex-info "Cannot resolve relative URI without base"
+                    {:ref ref}))
 
     :else
-    (io/file path)))
+    (canonical-uri (.resolve base ref))))
+
+(defn- uri->resource
+  [^URI uri]
+  (case (.getScheme uri)
+    "file"
+    (File. uri)
+
+    "classpath"
+    (let [path (.getPath uri)                               ; 已带前导 /
+          path (subs path 1)]
+      (or (io/resource path)
+          (throw (ex-info "Classpath resource not found" {:uri (str uri)}))))
+
+    (throw (ex-info "Unsupported URI scheme"
+                    {:uri (str uri) :scheme (.getScheme uri)}))))
+
+;; ── 加载 ──────────────────────────────────
 
 (defn load-stylesheet-edn
-  "加载 EDN 资源，支持 classpath://、file:// 和普通文件路径。
-
-   一个文件通常包含一个样式表 vector；若包含多个顶层 form，
-   要求它们全部是 vector，并拼接为一个 vector 返回。
-   其他多 form 组合会抛出 ex-info（带 :path）。"
-  [path]
-  (let [res (resolve-resource path)]
-    (when-not res
-      (throw (ex-info "Resource not found" {:path path})))
-    (let [forms (with-open [rdr (PushbackReader. (io/reader res))]
-                  (let [eof  (Object.)
-                        step (fn step [acc]
-                               (let [form (edn/read {:eof eof} rdr)]
-                                 (if (identical? form eof)
-                                   acc
-                                   (recur (conj acc form)))))]
-                    (step [])))]
-      (case (count forms)
-        0 (throw (ex-info "Empty stylesheet file" {:path path}))
-        1 (first forms)
-        (do
-          (when-not (every? vector? forms)
-            (throw (ex-info "Multiple forms in stylesheet must all be vectors"
-                            {:path path :form-count (count forms)})))
-          (vec (mapcat identity forms)))))))
+  "加载 EDN 资源。location 可为字符串或 java.net.URI。
+   内部一律归一到 canonical URI，保证 loaded / in-progress 的 key 一致。"
+  [location]
+  (let [uri (canonical-uri (if (instance? URI location)
+                             location
+                             (->uri (str location))))
+        res (uri->resource uri)
+        forms (with-open [rdr (PushbackReader. (io/reader res))]
+                (let [eof  (Object.)
+                      step (fn step [acc]
+                             (let [form (edn/read {:eof eof} rdr)]
+                               (if (identical? form eof)
+                                 acc
+                                 (recur (conj acc form)))))]
+                  (step [])))]
+    (case (count forms)
+      0 (throw (ex-info "Empty stylesheet file" {:uri (str uri)}))
+      1 (first forms)
+      (do
+        (when-not (every? vector? forms)
+          (throw (ex-info "Multiple forms in stylesheet must all be vectors"
+                          {:uri (str uri) :form-count (count forms)})))
+        (vec (mapcat identity forms))))))
 
 ;; ── import 展开 ──────────────────────────────────
 
 (defn- expand-imports*
-  "内部实现：返回 [expanded-items loaded-set]。
+  [items base-uri loaded in-progress]
+  (reduce
+    (fn [[acc loaded] item]
+      (if (string? item)
+        (let [import-uri (resolve-uri base-uri item)]   ; 已 canonical
+          (cond
+            (contains? in-progress import-uri)
+            (throw (ex-info "Cyclic import detected"
+                            {:uri (str import-uri)}))
 
-   与旧实现相比，loaded 会在兄弟分支间正确传播，
-   因此同一路径在整棵展开树中只会被加载一次。"
-  [items loaded]
-  (reduce (fn [[acc loaded] item]
-            (if (string? item)
-              (if (contains? loaded item)
-                [acc loaded]
-                (let [imported (load-stylesheet-edn item)
-                      _ (when-not (vector? imported)
-                          (throw (ex-info "Imported stylesheet must be a vector"
-                                          {:path item :value imported})))
-                      [expanded loaded'] (expand-imports* imported (conj loaded item))]
-                  [(into acc expanded) loaded']))
-              [(conj acc item) loaded]))
-          [[] loaded]
-          items))
+            (contains? loaded import-uri)
+            [acc loaded]
+
+            :else
+            (let [imported (load-stylesheet-edn import-uri)]
+              (when-not (vector? imported)
+                (throw (ex-info "Imported stylesheet must be a vector"
+                                {:uri (str import-uri) :value imported})))
+              (let [[expanded loaded']
+                    (expand-imports* imported
+                                     import-uri
+                                     loaded
+                                     (conj in-progress import-uri))]
+                [(into acc expanded) (conj loaded' import-uri)]))))
+        [(conj acc item) loaded]))
+    [[] loaded]
+    items))
 
 (defn expand-imports
-  "递归展开样式表中的 import 项，返回展开后的纯数据 vector。
+  "递归展开样式表中的 import 项。
 
-   - import 只允许出现在顶层；同一路径只会被加载一次。
-   - 展开结果保证不含字符串，可直接交给 parse-stylesheet。"
-  ([items] (first (expand-imports* items #{})))
-  ([items loaded] (first (expand-imports* items loaded))))
+   单 arity：返回展开后的纯数据 vector（不含字符串 import）。
 
-;; ── 解析 ──────────────────────────────────
+   双 arity：opts 支持
+     :base-uri    — 解析相对 import 的 base URI（默认 nil，相对 CWD）
+     :loaded      — 已展开 URI 集合（跨多次调用去重，默认 #{}）
+     :in-progress — 已进入但未完成的 URI 集合（循环检测，默认 #{}）
+   返回 [expanded-items loaded-uris]。"
+  ([items]
+   (first (expand-imports* items nil #{} #{})))
+  ([items {:keys [base-uri loaded in-progress]
+           :or {loaded #{} in-progress #{}}}]
+   (expand-imports* items base-uri loaded in-progress)))
+
+;; ── 解析（保持不变） ──────────────────────────────────
 
 (defn- parse-rule
   "将 Hiccup 风格的规则向量（[selector styles & children]）解析为内部 map。"
@@ -159,14 +224,14 @@
             (throw (ex-info "Invalid stylesheet item"
                             {:index idx :item item}))))))))
 
-;; ── 变量解析 ──────────────────────────────────
+;; ── 变量解析（保持不变） ──────────────────────────────────
 
 (defn resolve-values
   "递归将样式值中的关键字变量替换为 bindings 中的实际值。
 
    默认宽松：未绑定的 keyword 原样保留（视为字面量）。
    传入 {:strict? true} 时，未绑定的 keyword 会抛出 ex-info。
-   显式绑定为 nil 的关键字在严格模式下不会报错（因为它已被绑定）。"
+   显式绑定为 nil 的关键字在严格模式下不会报错。"
   ([bindings value] (resolve-values bindings value {}))
   ([bindings value {:keys [strict?] :as opts}]
    (cond
