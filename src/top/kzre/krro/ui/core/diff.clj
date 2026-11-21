@@ -45,6 +45,8 @@
 (defn- resolve-component [old-vnode new-vnode frame]
   (if-let [{:keys [factory]} (component/get-component (proto/node-type new-vnode))]
     (if (and old-vnode new-vnode
+             ;; 组件到组件的更新，旧组件展开成基础节点，新组件还没展开，所以不会通过这个判定
+             (= (proto/node-type old-vnode)(proto/node-type new-vnode))
              ;; 存在旧的渲染
              (:render old-vnode)
              ;; 节点类型可能因为组件展开而不同, 我们只比较key
