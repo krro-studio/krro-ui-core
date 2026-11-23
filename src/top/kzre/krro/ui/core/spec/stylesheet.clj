@@ -229,6 +229,9 @@
 (defn resolve-values
   "递归将样式值中的关键字变量替换为 bindings 中的实际值。
 
+   绑定值本身若仍为关键字（即变量指向变量），会继续递归解析；
+   若形成循环引用则抛出 ex-info。
+
    默认宽松：未绑定的 keyword 原样保留（视为字面量）。
    传入 {:strict? true} 时，未绑定的 keyword 会抛出 ex-info。
    显式绑定为 nil 的关键字在严格模式下不会报错。"
@@ -246,7 +249,18 @@
 
      (keyword? value)
      (if (contains? bindings value)
-       (get bindings value)
+       (let [bound (get bindings value)]
+         (if (keyword? bound)
+           ;; 变量指向另一个变量：递归解析，同时检测循环
+           (let [seen (or (:seen opts) #{})]
+             (when (contains? seen value)
+               (throw (ex-info "Cyclic variable reference"
+                               {:var   value
+                                :chain (conj seen value)})))
+             (resolve-values bindings bound
+                             (update opts :seen (fnil conj #{}) value)))
+           ;; 普通绑定值直接返回（nil 也走这里）
+           bound))
        (if strict?
          (throw (ex-info "Unresolved variable"
                          {:var value :known (set (keys bindings))}))
