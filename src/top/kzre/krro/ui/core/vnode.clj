@@ -4,7 +4,8 @@
 (defrecord VNode [id type key props children
                   element hooks
 
-                  render                                    ;; 组件渲染函数
+                  ;; 组件级别的支持数据
+                  render-fn                                    ;; 组件渲染函数
                   component                                 ;; 组件key，也就是展开前的tag
                   ]
   proto/IVNode
@@ -15,7 +16,7 @@
   (node-children [_] children)
   (node-element [_] element)
   (node-hooks [_] @hooks)
-  (add-hook! [this k f] (swap! hooks assoc k f) this))
+  (set-hook! [this k f] (swap! hooks assoc k f) this))
 
 (defn make-vnode
   "创建 VNode。hooks 参数可传普通 map，内部会包装为 atom。

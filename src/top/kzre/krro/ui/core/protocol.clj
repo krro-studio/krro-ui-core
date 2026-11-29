@@ -12,14 +12,14 @@
   (node-children [this] "返回子节点向量，元素为 IVNode")
   (node-element [this] "返回关联的平台元素，若尚未挂载则为 nil")
   (node-hooks [this] "返回生命周期钩子 map，包含 :on-mount, :on-update, :on-unmount 等")
-  (add-hook! [this key f] "动态添加生命周期钩子。key 为 :on-mount/:on-update/:on-unmount"))
+  (set-hook! [this key f] "动态添加生命周期钩子。key 为 :on-mount/:on-update/:on-unmount"))
 
 (defprotocol IElementFactory
   "平台元素工厂，负责根据虚拟节点创建真实元素，以及更新其属性。
    这些操作是纯的，不产生副作用（属性更新除外）。"
   (create-element [this vnode frame]
     "根据 vnode 的标签和属性创建真实平台元素，返回该元素。")
-  (update-properties [this element old-vnode new-vnode]
+  (update-properties [this element old-vnode new-vnode frame]
     "更新已存在元素的属性。返回更新后的元素（可能不变）。")
   (destroy-element [this vnode frame]
     "当虚拟节点被卸载时调用，用于释放平台资源、解除绑定等。"))
