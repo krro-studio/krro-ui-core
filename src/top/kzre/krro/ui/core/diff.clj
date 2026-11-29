@@ -43,36 +43,42 @@
 
 
 (defn- resolve-component [old-vnode new-vnode frame]
-  (if-let [{:keys [factory]} (component/get-component (proto/node-type new-vnode))]
-    (if (and old-vnode new-vnode
-             ;; 组件到组件的更新，旧组件展开成基础节点，新组件还没展开，所以不会通过这个判定
-             (= (proto/node-type old-vnode)(proto/node-type new-vnode))
-             ;; 存在旧的渲染
-             (:render old-vnode)
-             ;; 节点类型可能因为组件展开而不同, 我们只比较key
-             (= (effective-key old-vnode) (effective-key new-vnode)))
-      ;; ── 复用：闭包状态、钩子、element 全部继承自旧 vnode ──
-      (let [render  (:render old-vnode)
-            props   (proto/node-props new-vnode)]
-        (merge (render old-vnode props)
-               (select-keys old-vnode [:element])))
-      ;; ── 新建：调用工厂，创建状态和钩子 ──
-      (let [node-id    (proto/node-id new-vnode)
-            init-props (proto/node-props new-vnode)
-            {:keys [render on-mount on-update on-unmount]} (factory init-props)
-            render-fn
-            (fn [old-node props]
-              (let [new-node (->  (render props frame)
-                              (vnode/edn->vnode node-id))]
-                (when  on-mount  (proto/add-hook! new-node :on-mount on-mount))
-                (when  on-update  (proto/add-hook! new-node :on-update on-update))
-                (let [node' (resolve-component old-node new-node frame)]
-                  (when  on-unmount  (proto/add-hook! node' :on-unmount on-unmount))
-                  node')))
-            vnode (render-fn old-vnode init-props)]
-        (assoc vnode :render render-fn)))
-    ;; 不是组件
-    new-vnode))
+  (let [node-type (proto/node-type new-vnode)]
+    (if-let [{:keys [factory]} (component/get-component node-type)]
+      (if (and old-vnode new-vnode
+               ;; 存在旧的渲染
+               (:render old-vnode)
+               ;; 组件id相同
+               (= (:component old-vnode)
+                  (proto/node-type new-vnode))
+               ;; id 不同的话不能复用
+               (= (effective-key old-vnode) (effective-key new-vnode)))
+        ;; ── 复用：闭包状态、钩子、element 全部继承自旧 vnode ──
+        (let [render-fn  (:render old-vnode)
+              props   (proto/node-props new-vnode)]
+          (merge (render-fn old-vnode props)
+                 (select-keys old-vnode
+                              [:element
+                               :render
+                               :component])))
+        ;; ── 新建：调用工厂，创建状态和钩子 ──
+        (let [node-id    (proto/node-id new-vnode)
+              init-props (proto/node-props new-vnode)
+              {:keys [render on-mount on-update on-unmount]} (factory init-props)
+              render-fn
+              (fn [old-node props]
+                (let [new-node (->  (render props frame)
+                                    (vnode/edn->vnode node-id))]
+                  (when  on-mount  (proto/add-hook! new-node :on-mount on-mount))
+                  (when  on-update  (proto/add-hook! new-node :on-update on-update))
+                  (let [node' (resolve-component old-node new-node frame)]
+                    (when  on-unmount  (proto/add-hook! node' :on-unmount on-unmount))
+                    node')))
+              vnode (render-fn old-vnode init-props)]
+          (assoc vnode :render render-fn
+                       :component node-type)))
+      ;; 不是组件
+      new-vnode)))
 
 
 (defn- patch-internal

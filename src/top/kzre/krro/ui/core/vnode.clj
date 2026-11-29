@@ -3,8 +3,10 @@
 
 (defrecord VNode [id type key props children
                   element hooks
-                  ;; 组件渲染函数
-                  render]
+
+                  render                                    ;; 组件渲染函数
+                  component                                 ;; 组件key，也就是展开前的tag
+                  ]
   proto/IVNode
   (node-id [_] id)
   (node-type [_] type)
