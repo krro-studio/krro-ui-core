@@ -1,7 +1,17 @@
 (ns top.kzre.krro.ui.core.spec.element
   "平台无关的 UI 组件规范。仅包含真正通用、语义明确的组件。"
+  (:refer-clojure :exclude [ref])
   (:require [clojure.spec.alpha :as s]
             [top.kzre.krro.ui.core.spec.drag :as drag]))
+
+(def ^{:dynamic true
+      :doc "获取 frame 中 vnode 底层元素的实际引用"}
+  *ref* (fn [_frame _params]
+          (binding [*out* *err*]
+            (println "unbound *ref* dynamic."))
+          nil))
+
+(defn ref [frame params] (*ref* frame params))
 
 ;; ═══════════════════════════════════════════════════════
 ;; 基础类型

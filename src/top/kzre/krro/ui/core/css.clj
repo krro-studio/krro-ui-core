@@ -5,7 +5,7 @@
   (:require
    [clojure.string :as str]))
 
-(defn style->css
+(defn ^:deprecated style->css
   "将样式 map 转换为 CSS 字符串。
    键为 kebab-case 关键字（如 :font-size），值为字符串或数字。
    例如 {:font-size 14 :color \"red\"} => \"font-size: 14; color: red;\""
@@ -15,7 +15,7 @@
            (str (name k) ": " v ";"))
          (str/join " "))))
 
-(defn with-prefix
+(defn ^:deprecated with-prefix
   "在样式 map 的每个键前添加前缀，返回新的样式 map。
    用于 JavaFX 渲染器添加 -fx- 前缀。
    例如 (with-prefix {:font-size 14} \"-fx-\") => {\"-fx-font-size\" 14}"

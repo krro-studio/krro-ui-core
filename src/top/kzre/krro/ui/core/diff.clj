@@ -1,7 +1,6 @@
 (ns top.kzre.krro.ui.core.diff
   "平台无关的虚拟 DOM 增量更新引擎。"
   (:require
-    [top.kzre.krro.ui.core.bind :as bind]
     [top.kzre.krro.ui.core.component :as component]
     [top.kzre.krro.ui.core.protocol :as proto]
     [top.kzre.krro.ui.core.vnode :as vnode]))
@@ -11,18 +10,9 @@
 (defn- effective-key [vnode]
   (or (proto/node-key vnode) (proto/node-id vnode)))
 
-
-
-
-
-
-;; TODO 由渲染器清理，我们不要动
-(defn- ^:deprecated cleanup-element [element]
-  (bind/unregister! element))
-
-(defn- invoke-mounted [vnode]
+(defn- invoke-mounted [vnode frame]
   (when-let [on-mount (:on-mount (proto/node-hooks vnode))]
-    (on-mount vnode)))
+    (on-mount vnode frame)))
 
 (defn- invoke-updated [element vnode old-vnode]
   (when-let [on-update (:on-update (proto/node-hooks vnode))]
@@ -101,7 +91,7 @@
         (proto/replace-child renderer parent-el old-el new-el)
         (proto/destroy-element factory old-vnode frame)
         (let [new-node (assoc new-vnode :element new-el)]
-          (invoke-mounted new-node)
+          (invoke-mounted new-node frame)
           (let [updated-children (patch-children factory renderer frame new-el
                                                  [] (proto/node-children new-node))]
             (assoc new-node :children updated-children))))
@@ -153,7 +143,7 @@
               ;; 追加新节点（后续排序）
               (proto/append-child renderer parent-el new-el)
               (let [new-child (assoc new-child :element new-el)]
-                (invoke-mounted new-child)
+                (invoke-mounted new-child frame)
                 (let [updated (assoc new-child :children
                                                (patch-children factory renderer frame new-el
                                                                [] (proto/node-children new-child)))]
@@ -164,7 +154,6 @@
             old-el (proto/node-element old-child)]
         (when old-el
           (invoke-unmounted old-child)
-          (cleanup-element old-el)
           (proto/remove-child renderer parent-el old-el)
           (proto/destroy-element factory old-child frame))))
     ;; 第二遍：统一排序（根据 final-list 的顺序移动每个节点到正确位置）
@@ -184,7 +173,7 @@
       (let [new-el (proto/create-element factory new-vnode frame)
             new-vnode (assoc new-vnode :element new-el)]
         (proto/append-child renderer root-el new-el)
-        (invoke-mounted new-vnode)
+        (invoke-mounted new-vnode frame)
         (let [children (patch-children factory renderer frame new-el [] (proto/node-children new-vnode))]
           (assoc new-vnode :children children)))
       ;; 增量更新
@@ -195,10 +184,9 @@
         (let [new-el (proto/create-element factory new-vnode frame)
               old-el (proto/node-element old-vnode)]
           (when old-el
-            (cleanup-element old-el)
             (proto/remove-child renderer root-el old-el))
           (proto/append-child renderer root-el new-el)
           (let [new-vnode (assoc new-vnode :element new-el)]
-            (invoke-mounted new-vnode)
+            (invoke-mounted new-vnode frame)
             (let [children (patch-children factory renderer frame new-el [] (proto/node-children new-vnode))]
               (assoc new-vnode :children children))))))))

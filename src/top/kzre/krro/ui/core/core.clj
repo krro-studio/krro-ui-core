@@ -1,30 +1,29 @@
 (ns top.kzre.krro.ui.core.core
   "krro-ui-core 公共入口。使用 :as 别名简化重导出，一次引入即可使用所有稳定符号。"
-  (:require [top.kzre.krro.ui.core.bind]
-            [top.kzre.krro.ui.core.component :as component]
-            [top.kzre.krro.ui.core.diff :as diff]
+  (:refer-clojure :exclude [ref])
+  (:require [top.kzre.krro.core.util.re-export :refer [re-export]]
+            [top.kzre.krro.ui.core.bind]
+            [top.kzre.krro.ui.core.component]
+            [top.kzre.krro.ui.core.diff]
+            [top.kzre.krro.ui.core.spec.element]
             [top.kzre.krro.ui.core.protocol :as proto]
-            [top.kzre.krro.ui.core.vnode :as vnode]))
+            [top.kzre.krro.ui.core.vnode]))
 
-
+(re-export
+  [top.kzre.krro.ui.core.spec.element
+   :refer [ref]])
 
 ;; ── 协议 ─────────────────────────────────────────────
-(def IVNode proto/IVNode)
-(def IElementFactory proto/IElementFactory)
-(def IRenderer proto/INodePatcher)
+(def ^:deprecated IVNode proto/IVNode)
+(def ^:deprecated IElementFactory proto/IElementFactory)
+(def ^:deprecated IRenderer proto/INodePatcher)
 
 ;; ── 虚拟节点 ─────────────────────────────────────────
-(def make-vnode vnode/make-vnode)
-(def edn->vnode vnode/edn->vnode)
+(re-export [top.kzre.krro.ui.core.vnode
+            :refer [make-vnode edn->vnode event project-binding frame-param-binding]])
 
-(def event vnode/event)
+(re-export [top.kzre.krro.ui.core.diff
+            :refer [diff!]])
 
-(def project-binding vnode/project-binding)
-(def frame-param-binding vnode/frame-param-binding)
-
-
-;; ── Diff 算法与执行器 ───────────────────────────────
-(def diff! diff/diff!)
-
-
-(def reg-component component/reg-component)
+(re-export [top.kzre.krro.ui.core.component
+            :refer [reg-component]])

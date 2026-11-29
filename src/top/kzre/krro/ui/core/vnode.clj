@@ -49,6 +49,7 @@
   (let [shot-key (keyword (str "on-" (name event)))]
     (or (get props shot-key)
         (get-in props [:on event]))))
+
 (defn has-event?
   "判断 props 中是否包含事件属性（以 :on- 开头的键）。"
   [props]
