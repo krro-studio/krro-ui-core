@@ -4,6 +4,7 @@
    监听源 atom 路径变化，并调用渲染器提供的 apply-fn 更新控件。
    与 diff 执行器协作，保证 UI 与数据同步。"
   (:require
+    [top.kzre.krro.core.context :as context]
     [top.kzre.krro.core.project :as proj]))
 
 ;; ═══════════════════════════════════════════
@@ -85,3 +86,13 @@
      (when-let [bindings (get bindings element)]
        (doseq [spec bindings]
          (apply-binding-spec! spec element @source-atom))))))
+
+;; 默认的 context 管理单例约定
+(def ^:private bind-ctx-key* ::bind-ctx)
+(defn context-ensure! [context]
+  (context/ensure-param!
+    context bind-ctx-key*
+    (fn [] (create (context/params-atom context)))))
+
+(defn context-get [context]
+  (context/param context bind-ctx-key*))

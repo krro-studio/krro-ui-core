@@ -10,9 +10,9 @@
 (defn- effective-key [vnode]
   (or (proto/node-key vnode) (proto/node-id vnode)))
 
-(defn- invoke-mounted [vnode frame]
+(defn- invoke-mounted [vnode context]
   (when-let [on-mount (:on-mount (proto/node-hooks vnode))]
-    (on-mount vnode frame)))
+    (on-mount vnode context)))
 
 (defn- invoke-updated [element vnode old-vnode]
   (when-let [on-update (:on-update (proto/node-hooks vnode))]
@@ -23,16 +23,16 @@
     (on-unmount vnode)))
 
 (defn- update-properties
-  [factory element old-props new-props frame]
+  [factory element old-props new-props context]
   (when (not= old-props new-props)
-    (proto/update-properties factory element old-props new-props frame)))
+    (proto/update-properties factory element old-props new-props context)))
 
 ;; ═══════════════════════════════════ 核心补丁 ═════════
 
 (declare patch-children)
 
 
-(defn- resolve-component [old-vnode new-vnode frame component-mounted-hooks-atom]
+(defn- resolve-component [old-vnode new-vnode context component-mounted-hooks-atom]
   (let [node-type (proto/node-type new-vnode)]
     (if-let [{:keys [factory]} (component/get-component node-type)]
       (if (and old-vnode new-vnode
@@ -59,11 +59,11 @@
               {:keys [render on-mount on-unmount]} (factory init-props)
               render-fn
               (fn [old-node props]
-                (let [new-node (-> (render props frame)
+                (let [new-node (-> (render props context)
                                  (vnode/edn->vnode node-id))
                       ;; 递归解析组件，如果组件的根套着另外一个组件
                       node' (resolve-component
-                              old-node new-node frame
+                              old-node new-node context
                               component-mounted-hooks-atom)]
                   (when on-unmount
                     (proto/set-hook! node' :on-unmount on-unmount))
@@ -83,8 +83,8 @@
 
 
 (defn- patch-internal
-  [factory renderer frame parent-el old-vnode new-vnode component-mounted-hooks-atom]
-  (let [new-vnode (resolve-component old-vnode new-vnode frame component-mounted-hooks-atom)
+  [factory renderer context parent-el old-vnode new-vnode component-mounted-hooks-atom]
+  (let [new-vnode (resolve-component old-vnode new-vnode context component-mounted-hooks-atom)
         old-type (proto/node-type old-vnode)
         new-type (proto/node-type new-vnode)
         old-key  (effective-key old-vnode)
@@ -97,13 +97,13 @@
             (nil? (proto/node-element old-vnode)))
       ;; 替换
       (let [old-el (proto/node-element old-vnode)
-            new-el (proto/create-element factory new-vnode frame)]
+            new-el (proto/create-element factory new-vnode context)]
         ;; 直接使用协议替换，不再需要 replace-child 辅助函数
         (proto/replace-child renderer parent-el old-el new-el)
-        (proto/destroy-element factory old-vnode frame)
+        (proto/destroy-element factory old-vnode context)
         (let [new-node (assoc new-vnode :element new-el)]
-          (invoke-mounted new-node frame)
-          (let [updated-children (patch-children factory renderer frame new-el
+          (invoke-mounted new-node context)
+          (let [updated-children (patch-children factory renderer context new-el
                                                  [] (proto/node-children new-node)
                                                  component-mounted-hooks-atom)]
             (assoc new-node :children updated-children))))
@@ -112,9 +112,9 @@
             new-node (assoc new-vnode
                        :id (proto/node-id old-vnode)
                        :element element)]
-        (update-properties factory element old-vnode new-node frame)
+        (update-properties factory element old-vnode new-node context)
         (invoke-updated element old-vnode new-node)
-        (let [updated-children (patch-children factory renderer frame element
+        (let [updated-children (patch-children factory renderer context element
                                                (proto/node-children old-vnode)
                                                (proto/node-children new-node)
                                                component-mounted-hooks-atom)]
@@ -123,7 +123,7 @@
 ;; ═══════════════════════════════════ patch-children 返回新子节点向量 ═════
 
 (defn- patch-children
-  [factory renderer frame parent-el old-children new-children component-mounted-hooks-atom]
+  [factory renderer context parent-el old-children new-children component-mounted-hooks-atom]
   (let [old-children (vec (remove nil? old-children))
         new-children (vec (remove nil? new-children))
         old-key-map (reduce (fn [m c]
@@ -145,22 +145,22 @@
             (swap! old-list #(vec (concat (subvec % 0 current-pos) (subvec % (inc current-pos)))))
             (swap! key-map dissoc new-key)
             (when (< current-pos @old-index) (swap! old-index dec))
-            (vswap! new-list conj! (patch-internal factory renderer frame parent-el matched new-child
+            (vswap! new-list conj! (patch-internal factory renderer context parent-el matched new-child
                                                    component-mounted-hooks-atom)))
           (if (< @old-index (count @old-list))
             (let [old-child (nth @old-list @old-index)]
               (swap! old-index inc)
               (when-let [k (effective-key old-child)]
                 (swap! key-map dissoc k))
-              (vswap! new-list conj! (patch-internal factory renderer frame parent-el old-child new-child
+              (vswap! new-list conj! (patch-internal factory renderer context parent-el old-child new-child
                                                      component-mounted-hooks-atom)))
-            (let [new-el (proto/create-element factory new-child frame)]
+            (let [new-el (proto/create-element factory new-child context)]
               ;; 追加新节点（后续排序）
               (proto/append-child renderer parent-el new-el)
               (let [new-child (assoc new-child :element new-el)]
-                (invoke-mounted new-child frame)
+                (invoke-mounted new-child context)
                 (let [updated (assoc new-child :children
-                                               (patch-children factory renderer frame new-el
+                                               (patch-children factory renderer context new-el
                                                                [] (proto/node-children new-child)
                                                                component-mounted-hooks-atom))]
                   (vswap! new-list conj! updated))))))))
@@ -171,7 +171,7 @@
         (when old-el
           (invoke-unmounted old-child)
           (proto/remove-child renderer parent-el old-el)
-          (proto/destroy-element factory old-child frame))))
+          (proto/destroy-element factory old-child context))))
     ;; 第二遍：统一排序（根据 final-list 的顺序移动每个节点到正确位置）
     (let [final-list (persistent! @new-list)]
       (doseq [i (range (count final-list))]
@@ -181,49 +181,49 @@
 
 ;; ═══════════════════════════════════ 入口 diff! ═════════
 (defn diff-vnode
-  [factory renderer frame root-element
+  [factory renderer context root-element
    old-vnode new-vnode
    component-mounted-hooks-atom]
   (if (nil? old-vnode)
     ;; 首次渲染
-    (let [new-el (proto/create-element factory new-vnode frame)
+    (let [new-el (proto/create-element factory new-vnode context)
           new-vnode (assoc new-vnode :element new-el)]
       (proto/append-child renderer root-element new-el)
-      (invoke-mounted new-vnode frame)
-      (let [children (patch-children factory renderer frame new-el
+      (invoke-mounted new-vnode context)
+      (let [children (patch-children factory renderer context new-el
                                      [] (proto/node-children new-vnode)
                                      component-mounted-hooks-atom)]
         (assoc new-vnode :children children)))
     ;; 增量更新
     (if (= (proto/node-type old-vnode) (proto/node-type new-vnode))
-      (let [result (patch-internal factory renderer frame root-element
+      (let [result (patch-internal factory renderer context root-element
                                    old-vnode new-vnode
                                    component-mounted-hooks-atom)]
         result)
       ;; 根节点类型不同，完全替换
-      (let [new-el (proto/create-element factory new-vnode frame)
+      (let [new-el (proto/create-element factory new-vnode context)
             old-el (proto/node-element old-vnode)]
         (when old-el
           (proto/remove-child renderer root-element old-el))
         (proto/append-child renderer root-element new-el)
         (let [new-vnode (assoc new-vnode :element new-el)]
-          (invoke-mounted new-vnode frame)
-          (let [children (patch-children factory renderer frame new-el
+          (invoke-mounted new-vnode context)
+          (let [children (patch-children factory renderer context new-el
                                          [] (proto/node-children new-vnode)
                                          component-mounted-hooks-atom)]
             (assoc new-vnode :children children)))))))
 
-(defn- invoke-component-mounted [component-mounted-hooks frame]
+(defn- invoke-component-mounted [component-mounted-hooks context]
   (doseq [{:keys [vnode on-mount]} component-mounted-hooks]
-    (on-mount vnode frame)))
+    (on-mount vnode context)))
 
 (defn diff!
-  [factory renderer frame root-element old-vnode new-vnode]
+  [factory renderer context root-element old-vnode new-vnode]
   (let [component-mounted-hooks-atom (atom #{})
-        resolved-vnode (resolve-component old-vnode new-vnode frame component-mounted-hooks-atom)
-        diffed-vnode (diff-vnode factory renderer frame
+        resolved-vnode (resolve-component old-vnode new-vnode context component-mounted-hooks-atom)
+        diffed-vnode (diff-vnode factory renderer context
                                  root-element
                                  old-vnode resolved-vnode
                                  component-mounted-hooks-atom)]
-    (invoke-component-mounted @component-mounted-hooks-atom frame)
+    (invoke-component-mounted @component-mounted-hooks-atom context)
     diffed-vnode))
