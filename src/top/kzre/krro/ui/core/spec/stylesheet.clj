@@ -349,13 +349,20 @@
 
 (def ^:private black-hex "#000000")
 
-(defn- tint-color [color weight]
+(defn- tint-color
+  "Bootstrap 语义：weight 是**白色**的占比。
+   weight=100 全白，weight=0 原色。
+   mix-oklch 的 weight 是第一个参数的占比，所以把 white 放在第一位。"
+  [color weight]
   (let [mix-fn (get-function (color-mix-key))]
-    (mix-fn color white-hex weight)))
+    (mix-fn white-hex color weight)))
 
-(defn- shade-color [color weight]
+(defn- shade-color
+  "Bootstrap 语义：weight 是**黑色**的占比。
+   weight=100 全黑，weight=0 原色。"
+  [color weight]
   (let [mix-fn (get-function (color-mix-key))]
-    (mix-fn color black-hex weight)))
+    (mix-fn black-hex color weight)))
 
 (reg-function 'tint-color tint-color)
 (reg-function 'shade-color shade-color)
