@@ -14,7 +14,7 @@
 (def ^:dynamic *popup-manager-factory* nil)
 
 (defn install! [factory]
-  (alter-var-root *popup-manager-factory* (constantly factory)))
+  (alter-var-root #'*popup-manager-factory* (constantly factory)))
 
 (def ^:private popup-manager-key* ::popup-manager)
 
