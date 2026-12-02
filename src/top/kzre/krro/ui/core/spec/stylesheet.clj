@@ -6,7 +6,23 @@
             [clojure.string :as str])
   (:import (java.io File PushbackReader)
            (java.net URI)
-           (java.nio.file Paths)))
+           (java.nio.file Paths)
+           (top.kzre.colorutils.color HSL HSV OKLCh OKLab RGB)
+           (top.kzre.colorutils.tool Accessibility ColorFormatter)))
+
+(def ^:private functions* (atom {}))
+
+(defn reg-function
+  "注册内置函数"
+  [sym f]
+  {:pre [(some? sym)
+         (ifn? f)]}
+  (swap! functions* assoc
+         sym f))
+
+(defn get-function
+  [sym]
+  (get @functions* sym))
 
 ;; ── 基础类型（不变） ──────────────────────────────────
 (s/def ::selector (s/or :str string? :kw keyword?))
@@ -238,19 +254,20 @@
   ([bindings value] (resolve-values bindings value {}))
   ([bindings value {:keys [strict?] :as opts}]
    (cond
+
+     ;; 结构遍历，不问语义
      (map? value)
      (into {} (map (fn [[k v]] [k (resolve-values bindings v opts)]) value))
-
      (vector? value)
      (mapv #(resolve-values bindings % opts) value)
 
-     (set? value)
-     (into #{} (map #(resolve-values bindings % opts)) value)
 
+     ;; 关键字，指向变量
      (keyword? value)
      (if (contains? bindings value)
        (let [bound (get bindings value)]
-         (if (keyword? bound)
+         (cond
+           (keyword? bound)
            ;; 变量指向另一个变量：递归解析，同时检测循环
            (let [seen (or (:seen opts) #{})]
              (when (contains? seen value)
@@ -259,6 +276,21 @@
                                 :chain (conj seen value)})))
              (resolve-values bindings bound
                              (update opts :seen (fnil conj #{}) value)))
+
+           (sequential? bound)
+           ;; 函数调用
+           (let [[sym & params] bound
+                 f (get-function sym)
+                 _ (when-not f
+                     (throw (ex-info "unknwon function"
+                                     {:function sym})))
+                 resoled-params (mapv #(resolve-values bindings % opts) params)
+                 result
+                 (apply f resoled-params)]
+             ;; 函数的返回结果也会尝试解析
+             (resolve-values bindings result opts))
+
+           :else
            ;; 普通绑定值直接返回（nil 也走这里）
            bound))
        (if strict?
@@ -266,4 +298,102 @@
                          {:var value :known (set (keys bindings))}))
          value))
 
+
+
      :else value)))
+
+
+(reg-function
+  'rgb
+  (fn [r g b]
+    (let [rgb (RGB/rgb (float (/ r 255)) (float (/ g 255)) (float (/ b 255)))
+          hex (ColorFormatter/toHex rgb)]
+      hex)))
+
+(reg-function
+  'hsv
+  (fn [h s v]
+    (let [hsv (HSV/hsv (float h) (float s) (float v))
+          rgb (HSV/toRgb hsv)
+          hex (ColorFormatter/toHex rgb)]
+      hex)))
+
+(reg-function
+  'hsl
+  (fn [h s l]
+    (let [hsl (HSL/hsl (float h) (float s) (float l))
+          rgb (HSL/toRgb hsl)
+          hex (ColorFormatter/toHex rgb)]
+      hex)))
+
+(reg-function
+  'oklch
+  (fn [l c h]
+    (let [hsl (OKLCh/oklch (float l) (float c) (float h))
+          rgb (OKLCh/toRgb hsl)
+          hex (ColorFormatter/toHex rgb)]
+      hex)))
+
+(defn- mix-oklch [c1 c2 weight]
+  (let [lch1 (-> c1 (ColorFormatter/hexToRgba) (OKLCh/fromRgb))
+        lch2 (-> c2 (ColorFormatter/hexToRgba) (OKLCh/fromRgb))]
+    (-> (OKLCh/mix lch1 lch2 (float (/ (float weight) 100.0)))
+        OKLCh/toRgb
+        (ColorFormatter/toHex))))
+
+(defn- color-mix-key [] 'color-mix)
+
+(reg-function (color-mix-key) mix-oklch)
+
+(def ^:private white-hex "#FFFFFF")
+
+(def ^:private black-hex "#000000")
+
+(defn- tint-color [color weight]
+  (let [mix-fn (get-function (color-mix-key))]
+    (mix-fn color white-hex weight)))
+
+(defn- shade-color [color weight]
+  (let [mix-fn (get-function (color-mix-key))]
+    (mix-fn color black-hex weight)))
+
+(reg-function 'tint-color tint-color)
+(reg-function 'shade-color shade-color)
+
+(reg-function
+  'shift-color
+  (fn [c weight]
+    (if (pos? weight)
+      (shade-color c weight)
+      (tint-color c (- weight)))))
+
+(defn- color-contrast
+  ([background]
+   (color-contrast background {}))
+  ([background
+    {:keys [dark light min-ratio]
+     :or   {dark      black-hex
+            light     white-hex
+            min-ratio 4.5}}]
+   (let [bg        (ColorFormatter/hexToRgba background)
+         dark-rgb  (ColorFormatter/hexToRgba dark)
+         light-rgb (ColorFormatter/hexToRgba light)
+         r-dark    (Accessibility/contrastRatio bg dark-rgb)
+         r-light   (Accessibility/contrastRatio bg light-rgb)]
+     (cond
+       ;; 两者都达标：选对比度更高的
+       (and (>= r-dark min-ratio) (>= r-light min-ratio))
+       (if (>= r-dark r-light) dark light)
+
+       ;; 只有 dark 达标
+       (>= r-dark min-ratio) dark
+
+       ;; 只有 light 达标
+       (>= r-light min-ratio) light
+
+       ;; 都不达标：选对比度更高的（相等时偏好 dark）
+       (>= r-dark r-light) dark
+       :else light))))
+
+(reg-function 'color-contrast color-contrast)
+
