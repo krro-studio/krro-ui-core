@@ -10,6 +10,19 @@
 (defn- effective-key [vnode]
   (or (proto/node-key vnode) (proto/node-id vnode)))
 
+(defn- identity-key
+  "vnode 的稳定身份键。
+
+   组件渲染结果上带有 :component-key（原始组件 vnode 的 effective-key），
+   优先使用它——这样组件的外层匹配由组件自身的 key/id 决定，
+   而不是被渲染根节点的 key/id 干扰。
+   非组件节点（:component-key 为 nil）回退到 effective-key。
+
+   注：edn->vnode 总是给节点分配非 nil 的 id，因此组件 vnode 的
+   effective-key 不可能为 nil，这里用 or 是安全的。"
+  [vnode]
+  (or (:component-key vnode) (effective-key vnode)))
+
 (defn- invoke-mounted [vnode context]
   (when-let [on-mount (:on-mount (proto/node-hooks vnode))]
     (on-mount vnode context)))
@@ -113,58 +126,70 @@
     (template-inject rendered-vnode insts)
     rendered-vnode))
 
-;; TODO <template>/<instance> 标签 支持。按序，按名将实际子节点替换到组件节点，方便组件化
-(defn- resolve-component [old-vnode new-vnode context component-mounted-hooks-atom]
-  (let [node-type (proto/node-type new-vnode)]
-    (if-let [{:keys [factory]} (component/get-component node-type)]
-      (if (and old-vnode new-vnode
-               ;; 存在旧的渲染
-               (:render-fn old-vnode)
-               ;; 组件id相同
-               (= (:component old-vnode)
-                  (proto/node-type new-vnode))
-               ;; id 不同的话不允许复用
-               (= (effective-key old-vnode) (effective-key new-vnode)))
-        ;; ── 复用：闭包状态、钩子、element 全部继承自旧 vnode ──
-        (let [{:keys [render-fn]}  old-vnode
-              props   (proto/node-props new-vnode)]
-          (-> (render-fn old-vnode props)
-              (merge (select-keys
-                       old-vnode
-                       [:element
-                        :render-fn
-                        :component
-                        ]))))
-        ;; ── 新建：调用工厂，创建状态和钩子 ──
-        (let [node-id    (proto/node-id new-vnode)
-              init-props (proto/node-props new-vnode)
-              {:keys [render on-mount on-unmount]} (factory init-props)
-              render-fn
-              (fn [old-node props]
-                (let [rendered-node (-> (render props context)
-                                        (vnode/edn->vnode node-id)
-                                        ;; 模板解析
-                                        (resolve-template new-vnode))
+(defn- resolve-component
+  "解析组件。返回组件渲染结果（带 :render-fn/:component/:component-key），
+   非组件 vnode 原样返回。
 
-                      ;; 递归解析组件，如果组件的根套着另外一个组件
-                      node' (resolve-component
-                              old-node rendered-node context
-                              component-mounted-hooks-atom)]
-                  (when on-unmount
-                    (proto/set-hook! node' :on-unmount on-unmount))
-                  node'))
+   短路：如果 new-vnode 已经是渲染结果（带 :render-fn），直接返回，
+   避免 diff! 与 patch-internal 双重调用时重复渲染。"
+  [old-vnode new-vnode context component-mounted-hooks-atom]
+  (if (:render-fn new-vnode)
+    new-vnode
+    (let [node-type (proto/node-type new-vnode)]
+      (if-let [{:keys [factory]} (component/get-component node-type)]
+        (if (and old-vnode new-vnode
+                 ;; 存在旧的渲染
+                 (:render-fn old-vnode)
+                 ;; 组件类型相同
+                 (= (:component old-vnode)
+                    (proto/node-type new-vnode))
+                 ;; 组件身份相同：旧侧是上次渲染结果，用 identity-key 取组件身份；
+                 ;; 新侧是原始组件 vnode，用 effective-key。
+                 (= (identity-key old-vnode)
+                    (effective-key new-vnode)))
+          ;; ── 复用：闭包状态、钩子、element 全部继承自旧 vnode ──
+          (let [{:keys [render-fn]}  old-vnode
+                props   (proto/node-props new-vnode)]
+            (-> (render-fn old-vnode props)
+                (merge (select-keys
+                         old-vnode
+                         [:element
+                          :render-fn
+                          :component]))))
+          ;; ── 新建：调用工厂，创建状态和钩子 ──
+          (let [node-id    (proto/node-id new-vnode)
+                init-props (proto/node-props new-vnode)
+                ;; 组件身份 = 原始组件 vnode 的 effective-key（key 优先，其次 id 路径），
+                ;; 闭包捕获后每次渲染都钉在渲染结果上，供外层跨位置匹配使用。
+                comp-key   (effective-key new-vnode)
+                {:keys [render on-mount on-unmount]} (factory init-props)
+                render-fn
+                (fn [old-node props]
+                  (let [rendered-node (-> (render props context)
+                                          (vnode/edn->vnode node-id)
+                                          ;; 模板解析
+                                          (resolve-template new-vnode))
 
-              vnode (render-fn old-vnode init-props)]
-          ;; 不保证组件间，嵌套组件 on-mount 的顺序
-          (when on-mount
-            (swap! component-mounted-hooks-atom
-                   conj {:on-mount on-mount
-                         ;; 用展开前的vnode
-                         :vnode old-vnode}))
-          (assoc vnode :render-fn render-fn
-                       :component node-type)))
-      ;; 不是组件
-      new-vnode)))
+                        ;; 递归解析组件，如果组件的根套着另外一个组件
+                        node' (resolve-component
+                                old-node rendered-node context
+                                component-mounted-hooks-atom)]
+                    (when on-unmount
+                      (proto/set-hook! node' :on-unmount on-unmount))
+                    ;; 把组件身份钉在渲染结果上；嵌套时外层覆盖内层，外层身份优先
+                    (assoc node' :component-key comp-key)))
+
+                vnode (render-fn old-vnode init-props)]
+            ;; 不保证组件间，嵌套组件 on-mount 的顺序
+            (when on-mount
+              (swap! component-mounted-hooks-atom
+                     conj {:on-mount on-mount
+                           ;; 用展开前的vnode
+                           :vnode old-vnode}))
+            (assoc vnode :render-fn render-fn
+                         :component node-type)))
+        ;; 不是组件
+        new-vnode))))
 
 
 (defn- patch-internal
@@ -172,8 +197,9 @@
   (let [new-vnode (resolve-component old-vnode new-vnode context component-mounted-hooks-atom)
         old-type (proto/node-type old-vnode)
         new-type (proto/node-type new-vnode)
-        old-key  (effective-key old-vnode)
-        new-key  (effective-key new-vnode)
+        ;; 旧侧可能是上次的渲染结果，新侧是本次渲染结果，统一用 identity-key
+        old-key  (identity-key old-vnode)
+        new-key  (identity-key new-vnode)
         same-key? (if (and (nil? old-key) (nil? new-key))
                     true
                     (= old-key new-key))]
@@ -211,8 +237,10 @@
   [factory renderer context parent-el old-children new-children component-mounted-hooks-atom]
   (let [old-children (vec (remove nil? old-children))
         new-children (vec (remove nil? new-children))
+        ;; 旧侧可能是渲染结果（组件带 :component-key），用 identity-key 建索引，
+        ;; 与下方对 new-child 的 identity-key 查询保持同一语义，实现跨位置复用。
         old-key-map (reduce (fn [m c]
-                              (if-let [k (effective-key c)]
+                              (if-let [k (identity-key c)]
                                 (assoc m k c)
                                 m))
                             {} old-children)
@@ -223,7 +251,8 @@
     ;; 第一遍：创建/更新/删除，不移动
     (doseq [new-idx (range (count new-children))]
       (let [new-child (nth new-children new-idx)
-            new-key (effective-key new-child)
+            ;; new-child 是原始 vnode：组件的 identity-key 即其 effective-key（组件 key/id）
+            new-key (identity-key new-child)
             matched (when new-key (get @key-map new-key))]
         (if matched
           (let [current-pos (.indexOf @old-list matched)]
@@ -235,7 +264,7 @@
           (if (< @old-index (count @old-list))
             (let [old-child (nth @old-list @old-index)]
               (swap! old-index inc)
-              (when-let [k (effective-key old-child)]
+              (when-let [k (identity-key old-child)]
                 (swap! key-map dissoc k))
               (vswap! new-list conj! (patch-internal factory renderer context parent-el old-child new-child
                                                      component-mounted-hooks-atom)))

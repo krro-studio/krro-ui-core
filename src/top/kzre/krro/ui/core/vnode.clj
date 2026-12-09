@@ -6,7 +6,8 @@
 
                   ;; 组件级别的支持数据
                   render-fn                                    ;; 组件渲染函数
-                  component                                 ;; 组件key，也就是展开前的tag
+                  component                                 ;; 组件类型，也就是展开前的tag
+                  component-key                             ;; 组件实例的有效id
                   ]
   proto/IVNode
   (node-id [_] id)
