@@ -31,7 +31,89 @@
 
 (declare patch-children)
 
+(defn- resolve-instances
+  "返回 [unnamed-instances named-instances].
+  差别是 unnamed 会随着匹配消耗个数，named 只要 name 对上就会匹配上.
+  不会进行消耗."
+  [comp-vnode]
+  (let [[unnamed named]
+        (reduce
+          (fn [[unnamed-acc named-acc]
+               child-node]
+            (if (= :instance (proto/node-type child-node))
+              (if-let [inst-name (:name (proto/node-props child-node))]
+                [unnamed-acc (assoc named-acc inst-name child-node)]
+                [(conj unnamed-acc child-node) named-acc])
+              [unnamed-acc named-acc]))
+          [[] {}]
+          (proto/node-children comp-vnode))]
+    (if (or (seq unnamed)
+            (seq named))
+      [unnamed named]
+      nil)))
 
+(defn- merge-injected-props
+  "template 提供默认属性，instance 覆盖；:name 是匹配键，不进入最终节点。"
+  [template-props instance-props]
+  (-> (merge template-props instance-props)
+      (dissoc :name)))
+
+(defn- inject-instance
+  "用 instance 替换 template 占位，合并属性（instance 优先）。"
+  [template-node instance]
+  (assoc instance
+    :props (merge-injected-props (proto/node-props template-node)
+                                 (proto/node-props instance))))
+
+(defn- template-inject
+  "把模板实例注入组件模板中。
+
+  语义（与 CSS template instance / shadow slot 一致）：
+   - `<template name=\"x\">` 使用 named 中名称为 `x` 的实例替换；
+     named 实例是非消耗性的，可被多处模板复用。
+   - `<template>`（无 name）按出现顺序依次使用 unnamed 实例替换；
+     unnamed 实例是消耗性的，一个实例只填充一个位置。
+   - 无匹配实例时，展开 template 的 fallback 子节点（若存在），
+     否则移除该 template 占位（返回 nil，交由上层 remove nil? 处理）。"
+  [rendered-vnode [unnamed named]]
+  (let [remaining (atom (vec unnamed))          ; unnamed 是消耗性队列
+        inject
+        (fn inject [node]
+          (if (= :template (proto/node-type node))
+            (let [nm       (:name (proto/node-props node))
+                  fallback (fn []
+                             (let [children (seq (proto/node-children node))]
+                               (when children
+                                 (assoc node :children
+                                             (mapv inject children)))))]
+              (if nm
+                ;; named：不消耗，直接取，多处可共享同一实例
+                (if-let [inst (get named nm)]
+                  (inject-instance node inst)
+                  (fallback))
+                ;; unnamed：按顺序消耗一个
+                (if (seq @remaining)
+                  (let [inst (first @remaining)]
+                    (swap! remaining subvec 1)
+                    (inject-instance node inst))
+                  (fallback))))
+            ;; 非 template：递归处理子节点
+            (let [children (proto/node-children node)]
+              (if (seq children)
+                (assoc node :children (mapv inject children))
+                node))))]
+    (inject rendered-vnode)))
+
+(defn- resolve-template
+  "template标签解析"
+  [rendered-vnode comp-vnode]
+  ;; 有序的找出所有模板标记，得递归才行
+  (if-let [insts (resolve-instances comp-vnode)]
+    ;; 存在实例注入
+    (template-inject rendered-vnode insts)
+    rendered-vnode))
+
+;; TODO <template>/<instance> 标签 支持。按序，按名将实际子节点替换到组件节点，方便组件化
 (defn- resolve-component [old-vnode new-vnode context component-mounted-hooks-atom]
   (let [node-type (proto/node-type new-vnode)]
     (if-let [{:keys [factory]} (component/get-component node-type)]
@@ -59,11 +141,14 @@
               {:keys [render on-mount on-unmount]} (factory init-props)
               render-fn
               (fn [old-node props]
-                (let [new-node (-> (render props context)
-                                 (vnode/edn->vnode node-id))
+                (let [rendered-node (-> (render props context)
+                                        (vnode/edn->vnode node-id)
+                                        ;; 模板解析
+                                        (resolve-template new-vnode))
+
                       ;; 递归解析组件，如果组件的根套着另外一个组件
                       node' (resolve-component
-                              old-node new-node context
+                              old-node rendered-node context
                               component-mounted-hooks-atom)]
                   (when on-unmount
                     (proto/set-hook! node' :on-unmount on-unmount))
